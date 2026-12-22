@@ -1,0 +1,107 @@
+name: Build ElNino mirror with rebuilt 14.23 loader
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - research/fw-14.23
+    paths:
+      - .github/workflows/elnino-loader-mirror.yml
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout research fork
+        uses: actions/checkout@v4
+
+      - name: Checkout ElNino static site
+        uses: actions/checkout@v4
+        with:
+          repository: BreadJS/elnino
+          ref: main
+          path: site
+
+      - name: Download audited loader artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51045626978 \
+            --repo SortedBench/kstuff-ng \
+            --name elfldr-ps5-14.23-sdk-current-diagnostic \
+            --dir "$RUNNER_TEMP/loader"
+
+      - name: Replace loader and verify image bounds
+        run: |
+          set -euo pipefail
+          ELF="$(find "$RUNNER_TEMP/loader" -type f -name elfldr-ps5.elf -print -quit)"
+          test -n "$ELF"
+          cp "$ELF" site/elfldr.elf
+          echo "4995c30b8b0eeafc84636be08ef885b85e5d6b0affa5b766ee1242e9823ee1d5  site/elfldr.elf" | sha256sum -c -
+          python3 - <<'PY'
+          import struct
+          p = "site/elfldr.elf"
+          b = open(p, "rb").read()
+          assert b[:4] == b"\\x7fELF"
+          phoff = struct.unpack_from("<Q", b, 32)[0]
+          entsz, count = struct.unpack_from("<HH", b, 54)
+          end = 0
+          for i in range(count):
+              q = struct.unpack_from("<IIQQQQQQ", b, phoff + i * entsz)
+              if q[0] == 1:
+                  end = max(end, q[3] + q[6])
+          assert end <= 0x5e000, hex(end)
+          print(f"ELF PT_LOAD image end: 0x{end:x}; ElNino copy limit: 0x5e000")
+          PY
+
+      - name: Expose ELF return code in on-screen logs
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("site/src/core.js")
+          s = p.read_text()
+          needle = "    const d = String(data == null ? '' : data);"
+          insert = """    const d = String(data == null ? '' : data);
+              // Show the payload's actual return code; an entry-return marker alone is ambiguous.
+              if ((tag === 'PROBE-POST' || tag === 'PROBE-PRE') && d.startsWith('p12esc2-elx-ret|')) {
+                const match = /(?:^|\\|)out=([^|]+)/.exec(d);
+                const label = `ELF: entry returned (out=${match ? match[1] : 'unknown'})`;
+                if (!screen_shown.has(label)) {
+                  screen_shown.add(label);
+                  logger.info(`✓ ${label}`);
+                }
+                return;
+              }"""
+          if needle not in s:
+              raise SystemExit("Expected ElNino logger insertion point not found")
+          p.write_text(s.replace(needle, insert, 1))
+          PY
+
+      - name: Add provenance and hosting notes
+        run: |
+          cat > site/LOADER-BUILD-INFO.txt <<'EOF'
+          ElNino static mirror with a rebuilt loader-only diagnostic ELF.
+
+          elfldr source: 569a642092ede64a5fc15f5f859d810bc20fe6e3
+          SDK source: c733146e790f7f14aad2cc16e600fdce2ddedd90
+          ELF SHA-256: 4995c30b8b0eeafc84636be08ef885b85e5d6b0affa5b766ee1242e9823ee1d5
+
+          This is elfldr only, not kstuff. It has not been runtime-tested on a retail PS5 14.23.
+          The page has been adjusted only to show the actual ELF payload return code in its log.
+
+          Keep the folder structure intact when hosting. The PS5 must be able to fetch elfldr.elf
+          from the same site root as index.html.
+          EOF
+          cd site
+          zip -qr "$RUNNER_TEMP/elnino-14.23-loader-mirror.zip" .
+
+      - name: Upload static mirror bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: elnino-14.23-loader-mirror
+          path: ${{ runner.temp }}/elnino-14.23-loader-mirror.zip
+          retention-days: 14
