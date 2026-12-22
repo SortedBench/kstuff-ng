@@ -573,6 +573,11 @@ intptr_t kernel_get_vmem_entry(int pid, unsigned long addr);
 // The DR-based mprotect fix is gone on 14.xx, so widen each entry's max_protection (u16 at +0x66) and let the real mprotect update the page tables.
 int kstuff_widen_max_prot(int pid, uint64_t addr, uint64_t len, int prot)
 {
+    // Do not touch VM entries for an empty or wrapping range. The real
+    // mprotect syscall remains responsible for reporting its own error.
+    if(!len || len > (~(uint64_t)0) - addr)
+        return -1;
+
     intptr_t entry = kernel_get_vmem_entry(pid, addr);
     if(!entry)
         return -1;
