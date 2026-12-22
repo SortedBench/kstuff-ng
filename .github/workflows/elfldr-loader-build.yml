@@ -1,0 +1,67 @@
+name: PS5 14.23 loader build (diagnostic only)
+
+on:
+  push:
+    branches:
+      - research/fw-14.23
+    paths:
+      - ".github/workflows/elfldr-loader-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-loader:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PS5 Payload SDK (current default branch)
+        uses: actions/checkout@v4
+        with:
+          repository: ps5-payload-dev/sdk
+          path: sdk
+
+      - name: Record SDK revision
+        working-directory: sdk
+        run: |
+          echo "SDK_SHA=$(git rev-parse HEAD)" | tee ../sdk-revision.txt
+          grep -n -B 4 -A 8 '0x14230000' crt/kernel.c
+
+      - name: Install build dependencies and SDK
+        working-directory: sdk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xxd clang-18 lld-18
+          make DESTDIR="$RUNNER_TEMP/ps5-payload-sdk" clean install
+          echo "PS5_PAYLOAD_SDK=$RUNNER_TEMP/ps5-payload-sdk" >> "$GITHUB_ENV"
+
+      - name: Checkout upstream elfldr at audited source revision
+        uses: actions/checkout@v4
+        with:
+          repository: ps5-payload-dev/elfldr
+          ref: 569a642092ede64a5fc15f5f859d810bc20fe6e3
+          path: elfldr
+
+      - name: Build loader
+        working-directory: elfldr
+        run: |
+          make clean all
+          file elfldr-ps5.elf
+          sha256sum elfldr-ps5.elf | tee SHA256SUMS
+
+      - name: Record build provenance
+        run: |
+          echo "ELFLDR_SHA=569a642092ede64a5fc15f5f859d810bc20fe6e3" > build-provenance.txt
+          cat sdk-revision.txt >> build-provenance.txt
+          echo "Purpose: loader-only diagnostic build; not kstuff; no 14.23 runtime validation." >> build-provenance.txt
+
+      - name: Upload diagnostic artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: elfldr-ps5-14.23-sdk-current-diagnostic
+          path: |
+            elfldr/elfldr-ps5.elf
+            elfldr/SHA256SUMS
+            build-provenance.txt
+          if-no-files-found: error
+          retention-days: 14
